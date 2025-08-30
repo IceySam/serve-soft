@@ -22,15 +22,17 @@ func (lrw *loggingResponseWriter) WriteHeader(code int) {
 	lrw.ResponseWriter.WriteHeader(code)
 }
 
-func whitelist(handler http.Handler) http.HandlerFunc  {
-	return http.HandlerFunc(func (w http.ResponseWriter, r *http.Request)  {
+func whitelist(handler http.Handler) http.HandlerFunc {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		res := Responses{}
+		xRealIp := r.Header.Get("X-Real-IP")
 		forwardedIP := r.Header.Get("X-Forwarded-For")
 		clientIP := ""
-		if forwardedIP != "" {
-			clientIP = forwardedIP
+    if xRealIp != "" {
+      clientIP = xRealIp
+    } else if forwardedIP != "" {
 			parts := strings.Split(forwardedIP, ",")
-			clientIP = parts[0]
+			clientIP = strings.TrimSpace(parts[0])
 		} else {
 			clientIP = r.RemoteAddr
 		}
@@ -80,7 +82,7 @@ func general(handler http.Handler) http.HandlerFunc {
 			res.RespondForbidden(w, r, "Invalid Secret-Key")
 			return
 		}
-		
+
 		handler.ServeHTTP(w, r)
 	})
 }
@@ -116,7 +118,7 @@ func auth(handler http.Handler) http.HandlerFunc {
 }
 
 func ChainedMiddleware(h http.HandlerFunc, m map[string]GeneralMiddleWare) http.HandlerFunc {
-	if len(m) < 1{
+	if len(m) < 1 {
 		return h
 	}
 	wrap := h
