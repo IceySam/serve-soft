@@ -1,7 +1,6 @@
 package network
 
 import (
-	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -28,22 +27,17 @@ func whitelist(handler http.Handler) http.HandlerFunc {
 		res := Responses{}
 		forwardedIP := r.Header.Get("X-Forwarded-For")
 		clientIP := ""
-		fmt.Println(forwardedIP)
 
 		if forwardedIP != "" {
 			parts := strings.Split(forwardedIP, ",")
-			fmt.Println("parts", parts)
 
 			clientIP = strings.TrimSpace(parts[0])
 		} else {
 			clientIP = r.RemoteAddr
 		}
-		fmt.Println(clientIP)
 		pass := false
 		ips := strings.Split(os.Getenv("IP_WHITELIST"), ",")
 		for _, v := range ips {
-			fmt.Println(strings.Contains(clientIP, v), clientIP, v)
-
 			if strings.Contains(clientIP, v) {
 				pass = true
 				break
