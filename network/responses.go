@@ -8,29 +8,37 @@ import (
 
 type Responses struct{}
 
+type jsonRes struct {
+	Success bool   `json:"success"`
+	Message string `json:"message"`
+	Data    any    `json:"data"`
+}
+
 // main response function
 func res(w http.ResponseWriter, _ *http.Request, statusCode int, message string, data any) {
-	w.WriteHeader(statusCode)
-	w.Header().Set("Content-Type", "application/json")
-
-	resp := make(map[string]any)
-
-	if statusCode >= 200 && statusCode < 400 {
-		resp["success"] = true
-	} else {
-		resp["success"] = false
+	if statusCode == http.StatusNoContent {
+		w.WriteHeader(statusCode)
+		return
 	}
 
-	resp["data"] = data
-
-	resp["message"] = message
+	resp := jsonRes{
+		Success: statusCode >= 200 && statusCode < 400,
+		Message: message,
+		Data:    data,
+	}
 
 	jsonRes, err := json.Marshal(resp)
 	if err != nil {
-		log.Fatalf("Error happened in json err: %s", err)
+		log.Printf("network: failed to marshal json response: %v", err)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"success":false,"message":"internal server error","data":null}`))
+		return
 	}
 
-	w.Write(jsonRes)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(statusCode)
+	_, _ = w.Write(jsonRes)
 }
 
 /**
@@ -39,11 +47,11 @@ successful
 
 // get request
 func (Responses) RespondOk(w http.ResponseWriter, r *http.Request, data any, message ...string) {
-	mes := "successful"
+	msg := "successful"
 	if len(message) > 0 {
-		mes = message[0]
+		msg = message[0]
 	}
-	res(w, r, http.StatusOK, mes, data)
+	res(w, r, http.StatusOK, msg, data)
 }
 
 // post request
@@ -75,11 +83,11 @@ end successful
 */
 
 /**
-failed
+failed (4xx)
 */
 
 // bad request
-func (Responses) RespondBadRequest(w http.ResponseWriter, r *http.Request, message...string) {
+func (Responses) RespondBadRequest(w http.ResponseWriter, r *http.Request, message ...string) {
 	msg := "bad request"
 	if len(message) > 0 {
 		msg = message[0]
@@ -94,9 +102,57 @@ func (Responses) RespondUnauthorized(w http.ResponseWriter, r *http.Request) {
 
 // forbidden
 func (Responses) RespondForbidden(w http.ResponseWriter, r *http.Request, data ...any) {
-	res(w, r, http.StatusForbidden, "Forbidden", data)
+	var payload any
+	if len(data) > 0 {
+		payload = data[0]
+	}
+	res(w, r, http.StatusForbidden, "forbidden", payload)
 }
 
 /**
-end failed
+end failed (4xx)
+*/
+
+/**
+server errors (5xx)
+*/
+
+// internal server error
+func (Responses) RespondInternalServerError(w http.ResponseWriter, r *http.Request, message ...string) {
+	msg := "internal server error"
+	if len(message) > 0 {
+		msg = message[0]
+	}
+	res(w, r, http.StatusInternalServerError, msg, nil)
+}
+
+// bad gateway
+func (Responses) RespondBadGateway(w http.ResponseWriter, r *http.Request, message ...string) {
+	msg := "bad gateway"
+	if len(message) > 0 {
+		msg = message[0]
+	}
+	res(w, r, http.StatusBadGateway, msg, nil)
+}
+
+// service unavailable
+func (Responses) RespondServiceUnavailable(w http.ResponseWriter, r *http.Request, message ...string) {
+	msg := "service unavailable"
+	if len(message) > 0 {
+		msg = message[0]
+	}
+	res(w, r, http.StatusServiceUnavailable, msg, nil)
+}
+
+// gateway timeout
+func (Responses) RespondGatewayTimeout(w http.ResponseWriter, r *http.Request, message ...string) {
+	msg := "gateway timeout"
+	if len(message) > 0 {
+		msg = message[0]
+	}
+	res(w, r, http.StatusGatewayTimeout, msg, nil)
+}
+
+/**
+end server errors (5xx)
 */
