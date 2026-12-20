@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/IceySam/serve-soft/utility"
+	"github.com/IceySam/serve-soft/v2/utility"
 )
 
 var (

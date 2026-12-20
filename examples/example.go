@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"sync/atomic"
 
-	"github.com/IceySam/serve-soft/db"
-	"github.com/IceySam/serve-soft/network"
+	"github.com/IceySam/serve-soft/v2/db"
+	"github.com/IceySam/serve-soft/v2/network"
 )
 
 var foods = map[int]string{
