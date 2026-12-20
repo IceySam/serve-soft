@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/IceySam/serve-soft/examples"
-	"github.com/IceySam/serve-soft/utility"
+	"github.com/IceySam/serve-soft/v2/examples"
+	"github.com/IceySam/serve-soft/v2/utility"
 )
 
 type Animal struct {

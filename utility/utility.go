@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -49,12 +50,12 @@ func ToMap(s interface{}) (map[string]interface{}, reflect.Type, string, error) 
 		return nil, ty, name, err
 	}
 	if ty.Kind() == reflect.Struct && ty.NumField() != len(m) {
-		return nil, ty, name, fmt.Errorf("private filed")
+		return nil, ty, name, fmt.Errorf("private field")
 	}
 	if ty.Kind() == reflect.Ptr {
 		v := reflect.ValueOf(s).Elem()
 		if v.NumField() != len(m) {
-			return nil, ty, name, fmt.Errorf("private filed")
+			return nil, ty, name, fmt.Errorf("private field")
 		}
 	}
 	return m, ty, name, nil
@@ -120,13 +121,26 @@ func ToMapArray(i interface{}) ([]map[string]interface{}, reflect.Type, string, 
 	name := strings.ToLower(strings.Split(ty.String(), ".")[1])
 	sliceValue := val.Elem()
 
+	// Precompute column keys once per struct type instead of per row
+	keys := make([]string, ty.NumField())
+	for f := 0; f < ty.NumField(); f++ {
+		field := ty.Field(f)
+		key := field.Name
+		if tag := field.Tag.Get("json"); tag != "" && tag != "-" {
+			tagName := strings.Split(tag, ",")[0]
+			if tagName != "" {
+				key = tagName
+			}
+		}
+		keys[f] = key
+	}
+
 	m := make([]map[string]interface{}, sliceValue.Len())
 	for i := 0; i < sliceValue.Len(); i++ {
 		elem := sliceValue.Index(i)
-		row := make(map[string]interface{})
-		for f := 0; f < ty.NumField(); f++ {
-			field := ty.Field(f)
-			row[field.Name] = elem.Field(f).Interface()
+		row := make(map[string]interface{}, len(keys))
+		for f, key := range keys {
+			row[key] = elem.Field(f).Interface()
 		}
 		m[i] = row
 	}
@@ -217,6 +231,15 @@ func MapKeys(m map[string]interface{}) []string {
 	for k := range m {
 		keys = append(keys, k)
 	}
+	return keys
+}
+
+func SortKeys(m map[string]interface{}) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
 	return keys
 }
 
