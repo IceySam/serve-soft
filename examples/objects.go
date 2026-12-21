@@ -24,11 +24,11 @@ func (f *Food) validate() error {
 }
 
 type Car struct {
-	Id           int64
-	Brand        string
-	Model        string
-	Year         int64
-	Manufacturer string `json:"manufacturers,omitempty"`
+	Id             int64
+	Brand          string
+	Model          string
+	Year           int64
+	ManufacturerId int64 `json:"manufacturer_id,omitempty" fk:"manufacturer(id) ON DELETE CASCADE"`
 }
 
 type Users struct {
@@ -38,4 +38,10 @@ type Users struct {
 	Role         string `json:"role,omitempty"`
 	Otp          string `json:"otp,omitempty"`
 	IsEnabled2FA bool   `json:"Is_enabled_2fa,omitempty"`
+}
+
+type Manufacturer struct {
+	Id      int64
+	Name    string
+	Address string
 }

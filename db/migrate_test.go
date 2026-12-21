@@ -154,3 +154,142 @@ func TestMigrateSeveralDbsGuards(t *testing.T) {
 		}
 	})
 }
+
+type testConstrainedUser struct {
+	Id        int64     `json:"id" db:"not_null;unique"` // PK: db tags should be ignored
+	Email     string    `json:"email" db:"not_null;unique"`
+	Role      string    `json:"role" db:"not_null;default:'member';check:role IN ('admin', 'member')"`
+	IsEnabled bool      `json:"is_enabled" db:"not_null;default:true"`
+	TenantID  int64     `json:"tenant_id" db:"not_null" fk:"tenant(id) ON DELETE CASCADE"`
+	CreatedAt time.Time `json:"created_at" db:"not_null;default:NOW()"`
+	UpdatedAt time.Time `json:"updated_at" db:"default:current_timestamp"`
+	Deleted   bool      `json:"deleted" db:"default:false"`
+}
+
+func TestStructToColumnsWithConstraints(t *testing.T) {
+	t.Run("Postgres", func(t *testing.T) {
+		q := Query{Dialect: DialectPostgres}
+		cols := q.structToColumns(reflect.TypeFor[testConstrainedUser]())
+
+		want := []colDef{
+			{
+				name:    "id",
+				sqlType: "BIGSERIAL PRIMARY KEY",
+			},
+			{
+				name:       "email",
+				sqlType:    "VARCHAR(255) NOT NULL UNIQUE",
+				hasNotNull: true,
+			},
+			{
+				name:       "role",
+				sqlType:    "VARCHAR(255) NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'member'))",
+				hasNotNull: true,
+				hasDefault: true,
+			},
+			{
+				name:       "is_enabled",
+				sqlType:    "BOOLEAN NOT NULL DEFAULT true",
+				hasNotNull: true,
+				hasDefault: true,
+			},
+			{
+				name:       "tenant_id",
+				sqlType:    "BIGINT NOT NULL",
+				fk:         "tenant(id) ON DELETE CASCADE",
+				hasNotNull: true,
+			},
+			{
+				name:       "created_at",
+				sqlType:    "TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+				hasNotNull: true,
+				hasDefault: true,
+			},
+			{
+				name:       "updated_at",
+				sqlType:    "TIMESTAMPTZ DEFAULT NOW()",
+				hasDefault: true,
+			},
+			{
+				name:       "deleted",
+				sqlType:    "BOOLEAN DEFAULT false",
+				hasDefault: true,
+			},
+		}
+
+		if !reflect.DeepEqual(cols, want) {
+			t.Fatalf("Postgres cols mismatch:\ngot:  %+v\nwant: %+v", cols, want)
+		}
+	})
+
+	t.Run("MySQL", func(t *testing.T) {
+		q := Query{Dialect: DialectMySQL}
+		cols := q.structToColumns(reflect.TypeFor[testConstrainedUser]())
+
+		want := []colDef{
+			{
+				name:    "id",
+				sqlType: "BIGINT AUTO_INCREMENT PRIMARY KEY",
+			},
+			{
+				name:       "email",
+				sqlType:    "VARCHAR(255) NOT NULL UNIQUE",
+				hasNotNull: true,
+			},
+			{
+				name:       "role",
+				sqlType:    "VARCHAR(255) NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'member'))",
+				hasNotNull: true,
+				hasDefault: true,
+			},
+			{
+				name:       "is_enabled",
+				sqlType:    "BOOLEAN NOT NULL DEFAULT 1",
+				hasNotNull: true,
+				hasDefault: true,
+			},
+			{
+				name:       "tenant_id",
+				sqlType:    "BIGINT NOT NULL",
+				fk:         "tenant(id) ON DELETE CASCADE",
+				hasNotNull: true,
+			},
+			{
+				name:       "created_at",
+				sqlType:    "TIMESTAMP NULL NOT NULL DEFAULT CURRENT_TIMESTAMP",
+				hasNotNull: true,
+				hasDefault: true,
+			},
+			{
+				name:       "updated_at",
+				sqlType:    "TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP",
+				hasDefault: true,
+			},
+			{
+				name:       "deleted",
+				sqlType:    "BOOLEAN DEFAULT 0",
+				hasDefault: true,
+			},
+		}
+
+		if !reflect.DeepEqual(cols, want) {
+			t.Fatalf("MySQL cols mismatch:\ngot:  %+v\nwant: %+v", cols, want)
+		}
+	})
+}
+
+func TestFKHelpers(t *testing.T) {
+	if got := fkConstraintName("Users", "TenantID"); got != "fk_users_tenantid" {
+		t.Fatalf("fkConstraintName = %q, want %q", got, "fk_users_tenantid")
+	}
+
+	pg := Query{Dialect: DialectPostgres}
+	if got := pg.buildDropFKStmt("users", "fk_users_tenant_id"); got != "ALTER TABLE users DROP CONSTRAINT IF EXISTS fk_users_tenant_id;" {
+		t.Fatalf("Postgres buildDropFKStmt = %q", got)
+	}
+
+	mysql := Query{Dialect: DialectMySQL}
+	if got := mysql.buildDropFKStmt("users", "fk_users_tenant_id"); got != "ALTER TABLE users DROP FOREIGN KEY fk_users_tenant_id;" {
+		t.Fatalf("MySQL buildDropFKStmt = %q", got)
+	}
+}
