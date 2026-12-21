@@ -1,6 +1,6 @@
 package examples
 
-import "github.com/IceySam/serve-soft/v2/utility"
+import "github.com/icey-sam/servesoft/v2/utility"
 
 type User struct {
 	Id           int64

@@ -1,4 +1,4 @@
-module github.com/IceySam/serve-soft/v2
+module github.com/icey-sam/servesoft/v2
 
 go 1.22
 

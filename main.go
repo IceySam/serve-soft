@@ -4,8 +4,8 @@ import (
 	"log"
 	"net/http"
 
-	"github.com/IceySam/serve-soft/v2/examples"
-	"github.com/IceySam/serve-soft/v2/network"
+	"github.com/icey-sam/servesoft/v2/examples"
+	"github.com/icey-sam/servesoft/v2/network"
 	"github.com/joho/godotenv"
 )
 
