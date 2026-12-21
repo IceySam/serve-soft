@@ -1,2 +1,2 @@
-# serve-soft
+# servesoft
 Go entry packages
