@@ -216,9 +216,9 @@ func runMigrations(w http.ResponseWriter, r *http.Request) {
 			tenantConns,
 			db.DialectPostgres, // fixed: matches the postgres connection
 			"id",
-			"add_user_phone",
+			"db_schema_change",
 			"./migrations",
-			Users{}, Car{},
+			Users{}, Manufacturer{}, Car{},
 		)
 		if err != nil {
 			log.Printf("migration error: %v", err)

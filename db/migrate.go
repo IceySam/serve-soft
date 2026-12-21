@@ -172,6 +172,8 @@ func (q Query) GenerateMigration(ctx context.Context, name, dir string, models .
 	}
 
 	var upStmts []string
+	var fkUpStmts []string
+	var fkDownStmts []string
 	var downStmts []string
 
 	for _, model := range models {
@@ -190,16 +192,48 @@ func (q Query) GenerateMigration(ctx context.Context, name, dir string, models .
 		if !tableExists {
 			upStmts = append(upStmts, q.buildCreateFromCols(tableName, cols))
 			downStmts = append(downStmts, fmt.Sprintf("DROP TABLE IF EXISTS %s;", tableName))
+
+			// Queue FKs for pass 2
+			for _, c := range cols {
+				if c.fk != "" {
+					cName := fkConstraintName(tableName, c.name)
+					fkUpStmts = append(fkUpStmts, fmt.Sprintf(
+						"ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s;",
+						tableName, cName, c.name, c.fk,
+					))
+					fkDownStmts = append(fkDownStmts, q.buildDropFKStmt(tableName, cName))
+				}
+			}
 			continue
 		}
 
 		for _, c := range cols {
 			if _, ok := existingCols[strings.ToLower(c.name)]; !ok {
+				if c.hasNotNull && !c.hasDefault {
+					return "", fmt.Errorf(
+						"db: column %s.%s is NOT NULL without a default; add default:<val> to safely ALTER existing table",
+						tableName, c.name,
+					)
+				}
 				upStmts = append(upStmts, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s;", tableName, c.name, c.sqlType))
 				downStmts = append(downStmts, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s;", tableName, c.name))
+
+				// Queue FKs for pass 2
+				if c.fk != "" {
+					cName := fkConstraintName(tableName, c.name)
+					fkUpStmts = append(fkUpStmts, fmt.Sprintf(
+						"ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s;",
+						tableName, cName, c.name, c.fk,
+					))
+					fkDownStmts = append(fkDownStmts, q.buildDropFKStmt(tableName, cName))
+				}
 			}
 		}
 	}
+
+	// Pass 2: add FKs after all tables/columns exist; drop FKs before tables/columns on rollback
+	upStmts = append(upStmts, fkUpStmts...)
+	downStmts = append(fkDownStmts, downStmts...)
 
 	if len(upStmts) == 0 {
 		return "", nil
@@ -217,6 +251,17 @@ func (q Query) GenerateMigration(ctx context.Context, name, dir string, models .
 	}
 
 	return id, nil
+}
+
+func fkConstraintName(table, col string) string {
+	return fmt.Sprintf("fk_%s_%s", strings.ToLower(table), strings.ToLower(col))
+}
+
+func (q Query) buildDropFKStmt(table, constraintName string) string {
+	if q.Dialect == DialectPostgres {
+		return fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT IF EXISTS %s;", table, constraintName)
+	}
+	return fmt.Sprintf("ALTER TABLE %s DROP FOREIGN KEY %s;", table, constraintName)
 }
 
 /*
@@ -322,8 +367,11 @@ func MigrateSeveralDbs(
 }
 
 type colDef struct {
-	name    string
-	sqlType string
+	name       string
+	sqlType    string
+	fk         string
+	hasNotNull bool
+	hasDefault bool
 }
 
 /*
@@ -349,8 +397,25 @@ func (q Query) structToColumns(ty reflect.Type) []colDef {
 			}
 		}
 
-		sqlType := q.goTypeToSQL(f.Type, strings.ToLower(colName) == pk)
-		cols = append(cols, colDef{name: colName, sqlType: sqlType})
+		isPK := strings.ToLower(colName) == pk
+		sqlType := q.goTypeToSQL(f.Type, isPK)
+
+		var hasNotNull, hasDefault bool
+		if !isPK {
+			if dbTag := f.Tag.Get("db"); dbTag != "" {
+				var constraints string
+				constraints, hasNotNull, hasDefault = q.parseDBTagConstraints(dbTag)
+				sqlType += constraints
+			}
+		}
+
+		cols = append(cols, colDef{
+			name:       colName,
+			sqlType:    sqlType,
+			fk:         strings.TrimSpace(f.Tag.Get("fk")),
+			hasNotNull: hasNotNull,
+			hasDefault: hasDefault,
+		})
 	}
 	return cols
 }
@@ -423,4 +488,62 @@ func (q Query) loadSchemaColumns(ctx context.Context) (map[string]map[string]boo
 		schema[tbl][col] = true
 	}
 	return schema, rows.Err()
+}
+
+func (q Query) parseDBTagConstraints(tag string) (constraints string, hasNotNull, hasDefault bool) {
+	var parts []string
+	// Use ";" as delimiter so CHECK (... IN ('a', 'b')) expressions with commas stay intact.
+	for _, raw := range strings.Split(tag, ";") {
+		directive := strings.TrimSpace(raw)
+		if directive == "" {
+			continue
+		}
+		lower := strings.ToLower(directive)
+
+		switch {
+		case lower == "not_null" || lower == "notnull":
+			hasNotNull = true
+			parts = append(parts, "NOT NULL")
+		case lower == "unique":
+			parts = append(parts, "UNIQUE")
+		case strings.HasPrefix(lower, "default:"):
+			hasDefault = true
+			val := strings.TrimSpace(directive[len("default:"):])
+			if val != "" {
+				val = q.normalizeDefaultExpr(val)
+				parts = append(parts, "DEFAULT "+val)
+			}
+		case strings.HasPrefix(lower, "check:"):
+			expr := strings.TrimSpace(directive[len("check:"):])
+			if expr != "" {
+				parts = append(parts, fmt.Sprintf("CHECK (%s)", expr))
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return "", hasNotNull, hasDefault
+	}
+	return " " + strings.Join(parts, " "), hasNotNull, hasDefault
+}
+
+func (q Query) normalizeDefaultExpr(val string) string {
+	switch strings.ToLower(val) {
+	case "now()", "current_timestamp":
+		if q.Dialect == DialectPostgres {
+			return "NOW()"
+		}
+		return "CURRENT_TIMESTAMP"
+	case "true":
+		if q.Dialect == DialectPostgres {
+			return "true"
+		}
+		return "1"
+	case "false":
+		if q.Dialect == DialectPostgres {
+			return "false"
+		}
+		return "0"
+	default:
+		return val
+	}
 }
