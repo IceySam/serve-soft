@@ -1,79 +1,78 @@
 package network
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
 
-type Claim struct {
-	UserId     int64  `json:"id,omitempty"`
-	FirstName  string `json:"fname,omitempty"`
-	OtherNames string `json:"onames,omitempty"`
-	Role       string `json:"role,omitempty"`
-	Is2FA      bool   `json:"is_2fa,omitempty"`
-	jwt.RegisteredClaims
-}
-
 type contextKey string
 
 const claimsContextKey contextKey = "network_jwt_claims"
 
-// ClaimsFromContext retrieves the validated JWT claims attached by auth middleware.
-func ClaimsFromContext(r *http.Request) (*Claim, bool) {
-	c, ok := r.Context().Value(claimsContextKey).(*Claim)
+// PayloadValidator is optionally implemented by caller payloads passed to AppClaims[T].
+type PayloadValidator interface {
+	Validate() error
+}
+
+// NullablePayload is optionally implemented by pointer payloads so ParseToken
+// can reject nil payloads without using reflection.
+type NullablePayload interface {
+	IsNil() bool
+}
+
+// AppClaims wraps any caller-defined payload alongside standard JWT RegisteredClaims.
+type AppClaims[T any] struct {
+	Data T `json:"data"`
+	jwt.RegisteredClaims
+}
+
+// WithClaims returns a new context with the AppClaims attached.
+func WithClaims[T any](ctx context.Context, c *AppClaims[T]) context.Context {
+	return context.WithValue(ctx, claimsContextKey, c)
+}
+
+// ClaimsFromContext retrieves the JWT claims attached by auth middleware.
+func ClaimsFromContext[T any](r *http.Request) (*AppClaims[T], bool) {
+	if r == nil {
+		return nil, false
+	}
+	c, ok := r.Context().Value(claimsContextKey).(*AppClaims[T])
 	return c, ok
 }
 
-// Validate runs custom validation automatically during jwt.ParseWithClaims (jwt/v5).
-func (t *Claim) Validate() error {
-	if t.Role == "" && !t.Is2FA {
-		return errors.New("invalid role")
-	}
-	return nil
-}
-
-func GenerateClaim(
-	id int64,
-	firstName string,
-	otherNames string,
-	role string,
+// GenerateToken signs any custom payload T as an HS256 JWT using the provided secret key.
+func GenerateToken[T any](
+	payload T,
 	expireSeconds int64,
-	envSecretKey string,
-) (*Claim, string, error) {
-	if role == "" {
-		return nil, "", errors.New("network: role is required")
-	}
+	secretKey string,
+) (*AppClaims[T], string, error) {
 	if expireSeconds <= 0 {
 		return nil, "", errors.New("network: expireSeconds must be greater than 0")
 	}
-
-	jwtSecret := os.Getenv(envSecretKey)
-	if jwtSecret == "" {
-		return nil, "", fmt.Errorf("network: %s environment variable is not set", envSecretKey)
+	if secretKey == "" {
+		return nil, "", errors.New("network: secretKey is required")
+	}
+	if expireSeconds > math.MaxInt64/int64(time.Second) {
+		return nil, "", errors.New("network: expireSeconds is too large")
 	}
 
 	now := time.Now()
-	exp := now.Add(time.Duration(expireSeconds) * time.Second)
-
-	c := &Claim{
-		UserId:     id,
-		FirstName:  firstName,
-		OtherNames: otherNames,
-		Role:       role,
-		Is2FA:      false,
+	c := &AppClaims[T]{
+		Data: payload,
 		RegisteredClaims: jwt.RegisteredClaims{
 			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(exp),
+			ExpiresAt: jwt.NewNumericDate(now.Add(time.Duration(expireSeconds) * time.Second)),
 		},
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, c)
-	tokenString, err := token.SignedString([]byte(jwtSecret))
+	tokenString, err := token.SignedString([]byte(secretKey))
 	if err != nil {
 		return nil, "", fmt.Errorf("network: failed to sign token: %w", err)
 	}
@@ -81,40 +80,48 @@ func GenerateClaim(
 	return c, tokenString, nil
 }
 
-// GeneratePending2FAClaim generates a short-lived token (pending 2FA verification) after successful email/password validation.
-func GeneratePending2FAClaim(
-	id int64,
-	role string,
-	expireSeconds int64,
-	envSecretKey string,
-) (*Claim, string, error) {
-	if expireSeconds <= 0 {
-		return nil, "", errors.New("network: expireSeconds must be greater than 0")
+// ParseToken verifies an HS256 JWT, parses AppClaims[T], rejects nil pointer
+// payloads (when T implements NullablePayload), and runs PayloadValidator.
+func ParseToken[T any](tokenString, secretKey string) (*AppClaims[T], error) {
+	if secretKey == "" {
+		return nil, errors.New("network: secretKey is required")
 	}
 
-	jwtSecret := os.Getenv(envSecretKey)
-	if jwtSecret == "" {
-		return nil, "", fmt.Errorf("network: %s environment variable is not set", envSecretKey)
-	}
+	claims := &AppClaims[T]{}
+	parser := jwt.NewParser(
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithExpirationRequired(),
+	)
 
-	now := time.Now()
-	exp := now.Add(time.Duration(expireSeconds) * time.Second)
-
-	c := &Claim{
-		UserId: id,
-		Role:   role,
-		Is2FA:  true,
-		RegisteredClaims: jwt.RegisteredClaims{
-			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(exp),
-		},
-	}
-
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, c)
-	tokenString, err := token.SignedString([]byte(jwtSecret))
+	token, err := parser.ParseWithClaims(tokenString, claims, func(token *jwt.Token) (any, error) {
+		return []byte(secretKey), nil
+	})
 	if err != nil {
-		return nil, "", fmt.Errorf("network: failed to sign pending token: %w", err)
+		return nil, err
+	}
+	if !token.Valid {
+		return nil, jwt.ErrTokenInvalidClaims
 	}
 
-	return c, tokenString, nil
+	if err := validatePayload(claims.Data); err != nil {
+		return nil, err
+	}
+
+	return claims, nil
+}
+
+func validatePayload[T any](data T) error {
+	if n, ok := any(data).(NullablePayload); ok && n.IsNil() {
+		return errors.New("network: payload is nil")
+	}
+
+	if v, ok := any(data).(PayloadValidator); ok {
+		return v.Validate()
+	}
+
+	if v, ok := any(&data).(PayloadValidator); ok {
+		return v.Validate()
+	}
+
+	return nil
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"net/http"
+	"os"
 
 	"github.com/icey-sam/servesoft/v2/examples"
 	"github.com/icey-sam/servesoft/v2/network"
@@ -29,7 +30,18 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	netHandler := network.NewNetwork(mux, network.NetworkConfig{})
+	netHandler, err := network.NewDefault[examples.UserClaim](
+		mux,
+		network.NetworkConfig{
+			JwtSecret:    os.Getenv("JWT_SECRET"),
+			Jwt2FASecret: os.Getenv("JWT_SCRET_2FA"),
+			AppSecret:    os.Getenv("SECRET_KEY"),
+			Whitelist:    os.Getenv("IP_WHITELIST"),
+		})
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	examples.Setup(netHandler)
 	log.Println("Server started\nListening on port:3000...")
 	http.ListenAndServe(":3000", mux)

@@ -27,7 +27,7 @@ func res(w http.ResponseWriter, _ *http.Request, statusCode int, message string,
 		Data:    data,
 	}
 
-	jsonRes, err := json.Marshal(resp)
+	payload, err := json.Marshal(resp)
 	if err != nil {
 		log.Printf("network: failed to marshal json response: %v", err)
 		w.Header().Set("Content-Type", "application/json")
@@ -38,7 +38,7 @@ func res(w http.ResponseWriter, _ *http.Request, statusCode int, message string,
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)
-	_, _ = w.Write(jsonRes)
+	_, _ = w.Write(payload)
 }
 
 /**
@@ -107,6 +107,11 @@ func (Responses) RespondForbidden(w http.ResponseWriter, r *http.Request, data .
 		payload = data[0]
 	}
 	res(w, r, http.StatusForbidden, "forbidden", payload)
+}
+
+// method not allowed
+func (Responses) RespondMethodNotAllowed(w http.ResponseWriter, r *http.Request) {
+	res(w, r, http.StatusMethodNotAllowed, "method not allowed", nil)
 }
 
 /**
