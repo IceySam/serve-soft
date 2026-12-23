@@ -1,58 +1,57 @@
 package network
 
 import (
+	"errors"
 	"net/http"
 )
 
 type NetHandler struct {
 	Mux         *http.ServeMux
-	Middlewares []GeneralMiddleWare
+	Middlewares map[string]GeneralMiddleWare
 }
 
-/*
-NetworkConfig holds the environment variable names used by the default middlewares.
-Empty fields fall back to their respective defaults:
-  - AuthEnvKey:      "JWT_SECRET"
-  - Auth2FAEnvKey:   falls back to AuthEnvKey
-  - SecretEnvKey:    "SECRET_KEY"
-  - WhitelistEnvKey: "IP_WHITELIST"
-*/
+// NetworkConfig holds the secret keys and whitelist configuration used by default middlewares.
 type NetworkConfig struct {
-	AuthEnvKey      string
-	Auth2FAEnvKey   string
-	SecretEnvKey    string
-	WhitelistEnvKey string
+	JwtSecret    string
+	Jwt2FASecret string
+	AppSecret    string
+	Whitelist    string
 }
 
-/*
-NewNetwork creates a NetHandler with the provided mux and default middlewares.
-Empty fields in cfg fall back to their default environment variable names.
-Any variadic middlewares passed replace the default slice.
-*/
-func NewNetwork(mux *http.ServeMux, cfg NetworkConfig, middlewares ...GeneralMiddleWare) *NetHandler {
-	if cfg.AuthEnvKey == "" {
-		cfg.AuthEnvKey = "JWT_SECRET"
+// NewNetwork creates a NetHandler with the provided mux and custom middlewares.
+func NewNetwork(mux *http.ServeMux, middlewares map[string]GeneralMiddleWare) *NetHandler {
+	return &NetHandler{
+		Mux:         mux,
+		Middlewares: middlewares,
 	}
-	if cfg.Auth2FAEnvKey == "" {
-		cfg.Auth2FAEnvKey = cfg.AuthEnvKey
+}
+
+// NewDefault creates a NetHandler wired with the default JWT, 2FA, app secret,
+// whitelist, and logging middlewares for the given claim payload type T.
+func NewDefault[T any](mux *http.ServeMux, cfg NetworkConfig) (*NetHandler, error) {
+	if mux == nil {
+		return nil, errors.New("network: mux is required")
 	}
-	if cfg.SecretEnvKey == "" {
-		cfg.SecretEnvKey = "SECRET_KEY"
+	if cfg.JwtSecret == "" {
+		return nil, errors.New("network: JwtSecret is required")
 	}
-	if cfg.WhitelistEnvKey == "" {
-		cfg.WhitelistEnvKey = "IP_WHITELIST"
+	if cfg.Jwt2FASecret == "" {
+		return nil, errors.New("network: Jwt2FASecret is required")
+	}
+	if cfg.JwtSecret == cfg.Jwt2FASecret {
+		return nil, errors.New("network: JwtSecret and Jwt2FASecret must be different")
 	}
 
-	mid := []GeneralMiddleWare{
-		makeAuth(cfg.AuthEnvKey),
-		makeAuth2FA(cfg.Auth2FAEnvKey),
-		makeGeneral(cfg.SecretEnvKey),
-		makeWhitelist(cfg.WhitelistEnvKey),
-		logging,
-	}
-	if len(middlewares) > 0 {
-		mid = middlewares
+	mid := map[string]GeneralMiddleWare{
+		"auth":      makeAuth[T](cfg.JwtSecret),
+		"auth2FA":   makeAuth[T](cfg.Jwt2FASecret),
+		"general":   makeGeneral(cfg.AppSecret),
+		"whitelist": makeWhitelist(cfg.Whitelist),
+		"logging":   logging,
 	}
 
-	return &NetHandler{Mux: mux, Middlewares: mid}
+	return &NetHandler{
+		Mux:         mux,
+		Middlewares: mid,
+	}, nil
 }

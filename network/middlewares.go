@@ -1,9 +1,7 @@
 package network
 
 import (
-	"context"
 	"crypto/subtle"
-	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -11,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 )
 
 type GeneralMiddleWare func(handler http.Handler) http.HandlerFunc
@@ -55,17 +52,12 @@ makeWhitelist returns a middleware that allows only requests from IPs listed in
 the comma-separated environment variable whitelistEnvKey.
 If whitelistEnvKey is empty, it defaults to "IP_WHITELIST".
 */
-func makeWhitelist(whitelistEnvKey string) GeneralMiddleWare {
-	if whitelistEnvKey == "" {
-		whitelistEnvKey = "IP_WHITELIST"
-	}
-
+func makeWhitelist(rawWhitelist string) GeneralMiddleWare {
 	return func(handler http.Handler) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			res := Responses{}
 			clientIP := extractClientIP(r)
 
-			rawWhitelist := os.Getenv(whitelistEnvKey)
 			pass := false
 			for _, v := range strings.Split(rawWhitelist, ",") {
 				v = strings.TrimSpace(v)
@@ -85,28 +77,20 @@ func makeWhitelist(whitelistEnvKey string) GeneralMiddleWare {
 	}
 }
 
-/*
-makeGeneral returns a middleware that validates the Secret-Key request header
-against the environment variable secretEnvKey using constant-time comparison.
-If secretEnvKey is empty, it defaults to "SECRET_KEY".
-*/
-func makeGeneral(secretEnvKey string) GeneralMiddleWare {
-	if secretEnvKey == "" {
-		secretEnvKey = "SECRET_KEY"
-	}
-
+// makeGeneral returns a middleware that validates the Secret-Key request header
+// against the provided secretKey using constant-time comparison.
+func makeGeneral(secretKey string) GeneralMiddleWare {
 	return func(handler http.Handler) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			res := Responses{}
-			secretKey := strings.TrimSpace(r.Header.Get("Secret-Key"))
-			expected := os.Getenv(secretEnvKey)
+			headerKey := strings.TrimSpace(r.Header.Get("Secret-Key"))
 
-			if secretKey == "" {
+			if headerKey == "" {
 				res.RespondForbidden(w, r, "Secret-Key is required")
 				return
 			}
 
-			if expected == "" || subtle.ConstantTimeCompare([]byte(secretKey), []byte(expected)) != 1 {
+			if secretKey == "" || subtle.ConstantTimeCompare([]byte(headerKey), []byte(secretKey)) != 1 {
 				res.RespondForbidden(w, r, "Invalid Secret-Key")
 				return
 			}
@@ -128,7 +112,7 @@ func logging(handler http.Handler) http.HandlerFunc {
 	}
 }
 
-func parseBearerClaim(w http.ResponseWriter, r *http.Request, envSecretKey string) (*Claim, bool) {
+func parseBearerClaim[T any](w http.ResponseWriter, r *http.Request, secretKey string) (*AppClaims[T], bool) {
 	res := Responses{}
 	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 	if authHeader == "" {
@@ -143,27 +127,14 @@ func parseBearerClaim(w http.ResponseWriter, r *http.Request, envSecretKey strin
 		return nil, false
 	}
 
-	jwtSecret := os.Getenv(envSecretKey)
-	if jwtSecret == "" {
-		log.Printf("network: %s environment variable is not set", envSecretKey)
+	if secretKey == "" {
+		log.Print("network: secretKey is empty")
 		res.RespondInternalServerError(w, r)
 		return nil, false
 	}
 
-	c := &Claim{}
-	token, err := jwt.ParseWithClaims(
-		tokenStr,
-		c,
-		func(t *jwt.Token) (any, error) {
-			if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-				return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
-			}
-			return []byte(jwtSecret), nil
-		},
-		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
-	)
-
-	if err != nil || token == nil || !token.Valid {
+	c, err := ParseToken[T](tokenStr, secretKey)
+	if err != nil {
 		res.RespondUnauthorized(w, r)
 		return nil, false
 	}
@@ -171,41 +142,15 @@ func parseBearerClaim(w http.ResponseWriter, r *http.Request, envSecretKey strin
 	return c, true
 }
 
-func makeAuth(envSecretKey string) GeneralMiddleWare {
+func makeAuth[T any](secretKey string) GeneralMiddleWare {
 	return func(handler http.Handler) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			res := Responses{}
-			c, ok := parseBearerClaim(w, r, envSecretKey)
+			c, ok := parseBearerClaim[T](w, r, secretKey)
 			if !ok {
 				return
 			}
-			// Reject pending 2FA tokens on normal protected routes
-			if c.Is2FA {
-				res.RespondUnauthorized(w, r)
-				return
-			}
 
-			ctx := context.WithValue(r.Context(), claimsContextKey, c)
-			handler.ServeHTTP(w, r.WithContext(ctx))
-		}
-	}
-}
-
-func makeAuth2FA(envSecretKey string) GeneralMiddleWare {
-	return func(handler http.Handler) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			res := Responses{}
-			c, ok := parseBearerClaim(w, r, envSecretKey)
-			if !ok {
-				return
-			}
-			// Only allow pending 2FA tokens on /verify-otp
-			if !c.Is2FA {
-				res.RespondUnauthorized(w, r)
-				return
-			}
-
-			ctx := context.WithValue(r.Context(), claimsContextKey, c)
+			ctx := WithClaims(r.Context(), c)
 			handler.ServeHTTP(w, r.WithContext(ctx))
 		}
 	}

@@ -16,6 +16,14 @@ import (
 	"github.com/icey-sam/servesoft/v2/network"
 )
 
+type UserClaim struct {
+	UserId     int64  `json:"id,omitempty"`
+	FirstName  string `json:"fname,omitempty"`
+	OtherNames string `json:"onames,omitempty"`
+	Role       string `json:"role,omitempty"`
+	Is2FA      bool   `json:"is_2fa,omitempty"`
+}
+
 var foods = map[int]string{
 	0: "yam",
 	1: "beans",
@@ -92,52 +100,61 @@ func update(w http.ResponseWriter, r *http.Request) {
 
 func login(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		resp.RespondBadRequest(w, r, "Method not allowed")
-	} else {
-		u := &User{}
-		err := json.NewDecoder(r.Body).Decode(u)
-
-		if err != nil {
-			resp.RespondBadRequest(w, r, "Could not parse json data")
-		} else if err := u.validate(); err != nil {
-			resp.RespondBadRequest(w, r, err.Error())
-		} else {
-			dbUser := &User{} // query db user
-
-			if dbUser.IsEnabled2FA {
-				// Generate a temporary token valid for 5 minutes
-				_, tempToken, err := network.GeneratePending2FAClaim(dbUser.Id, dbUser.Role, 300, "JWT_SECRET")
-				if err != nil {
-					resp.RespondInternalServerError(w, r, err.Error())
-					return
-				}
-
-				// (Optional) Generate TOTP code or if sending via email, generate a random code and store in DB/Redis:
-				// otpCode := generateRandomCode()
-				// emailService.Send(user.Email, otpCode)
-
-				resp.RespondOk(w, r, map[string]any{
-					"requires_2fa": true,
-					"temp_token":   tempToken,
-				}, "Provide OTP to complete login")
-				return
-			}
-
-			_, token, err := network.GenerateClaim(dbUser.Id, dbUser.FirstName, dbUser.OtherNames, dbUser.Role, 1800, "JWT_SECRET")
-			if err != nil {
-				resp.RespondInternalServerError(w, r, err.Error())
-			} else {
-				data := make(map[string]any)
-				data["user"] = u
-				data["token"] = token
-				resp.RespondCreated(w, r, data, "Login successful")
-			}
-		}
+		resp.RespondMethodNotAllowed(w, r)
+		return
 	}
+
+	u := &User{}
+	if err := json.NewDecoder(r.Body).Decode(u); err != nil {
+		resp.RespondBadRequest(w, r, "Could not parse json data")
+		return
+	}
+	if err := u.validate(); err != nil {
+		resp.RespondBadRequest(w, r, err.Error())
+		return
+	}
+
+	dbUser := &User{} // query db user & verify password hash
+
+	if dbUser.IsEnabled2FA {
+		_, tempToken, err := network.GenerateToken(
+			UserClaim{
+				UserId: dbUser.Id,
+				Role:   dbUser.Role,
+			}, 300, os.Getenv("JWT_SECRET_2FA")) // get only on startup later
+		if err != nil {
+			log.Printf("login: failed to generate 2fa token: %v", err)
+			resp.RespondInternalServerError(w, r)
+			return
+		}
+
+		resp.RespondOk(w, r, map[string]any{
+			"requires_2fa": true,
+			"temp_token":   tempToken,
+		}, "Provide OTP to complete login")
+		return
+	}
+
+	_, token, err := network.GenerateToken(UserClaim{
+		UserId:     dbUser.Id,
+		FirstName:  dbUser.FirstName,
+		OtherNames: dbUser.OtherNames,
+		Role:       dbUser.Role,
+	}, 1800, os.Getenv("JWT_SECRET")) // get only on startup later
+	if err != nil {
+		log.Printf("login: failed to generate session token: %v", err)
+		resp.RespondInternalServerError(w, r)
+		return
+	}
+
+	resp.RespondCreated(w, r, map[string]any{
+		"user":  dbUser, // ensure Password has json:"-"
+		"token": token,
+	}, "Login successful")
 }
 
 func verifyOtp(w http.ResponseWriter, r *http.Request) {
-	claims, ok := network.ClaimsFromContext(r)
+	claims, ok := network.ClaimsFromContext[UserClaim](r)
 	if !ok {
 		resp.RespondUnauthorized(w, r)
 		return
@@ -153,7 +170,7 @@ func verifyOtp(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// fetch db user
-	user := User{}
+	user := User{Id: claims.Data.UserId}
 	// fetch user secret from database using claims.UserId
 	// userSecret := database.GetUserSecret(claims.UserId)
 	userSecret := "secret"
@@ -165,7 +182,12 @@ func verifyOtp(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// OTP is valid! Now issue the final full token & session
-	_, fullToken, err := network.GenerateClaim(claims.UserId, user.FirstName, user.OtherNames, claims.Role, 86400, "JWT_SECRET")
+	_, fullToken, err := network.GenerateToken(UserClaim{
+		UserId:     user.Id,
+		FirstName:  user.FirstName,
+		OtherNames: user.OtherNames,
+		Role:       user.Role,
+	}, 86400, os.Getenv("JWT_SECRET"))
 	if err != nil {
 		resp.RespondInternalServerError(w, r)
 		return
@@ -252,10 +274,10 @@ func Setup(h *network.NetHandler) {
 
 	h.Mux.HandleFunc("/auth/login", login)          // should be in auth package
 	h.Mux.HandleFunc("/auth/verify-otp", verifyOtp) // should be in auth package
-	h.Mux.HandleFunc("/migrate", runMigrations)  // should be in db package
+	h.Mux.HandleFunc("/migrate", runMigrations)     // should be in db package
 	h.Mux.HandleFunc("/foods/add", add)
 	h.Mux.HandleFunc("/foods/update/{id}", update)
-	h.Mux.HandleFunc("/foods", network.ChainedMiddleware(getAll, h.Middlewares...))
+	h.Mux.HandleFunc("/foods", network.ChainedMiddleware(getAll, h.Middlewares["auth"], h.Middlewares["general"], h.Middlewares["whitelist"], h.Middlewares["logging"]))
 	h.Mux.HandleFunc("/foods/{id}", getOne)
 
 }
